@@ -40,11 +40,11 @@ Supported platforms:
 | Gitea | `Gitea Plugin URI` | Self-hosted; requires full URL |
 | Gist | `Gist Plugin URI` | Uses gist `updated_at` |
 
-If a plugin has a Git Updater header, PLU Redux skips the WordPress.org API entirely and goes straight to the git host. This avoids false matches when a plugin slug happens to collide with something in the .org directory.
+If a plugin has a Git Updater header and is also listed on WordPress.org, PLU Redux uses the .org data, "Tested up to" included. A .org listing only counts if its homepage points at the same repository or its name matches the plugin's, so a slug that happens to collide with an unrelated .org plugin is ignored. Everything else goes straight to the git host.
 
 PLU Redux also respects the `Primary Branch` header. When there's no release, it falls back to the last commit on the specified branch rather than just any repo activity.
 
-**Note:** "Tested up to" is only available for WordPress.org plugins. Git-hosted plugins will only show "Last updated."
+**Note:** "Tested up to" only comes from WordPress.org. Git-hosted plugins that aren't on .org will only show "Last updated."
 
 ## Site Health Checks
 
@@ -87,7 +87,7 @@ Same API call. If a plugin's "Tested up to" version is a full major version behi
 
 ### Why don't my Git Updater plugins show "Tested up to"?
 
-Git hosting APIs don't have that info. Only WordPress.org tracks "Tested up to" versions. For git-hosted plugins, you'll just see the last updated date.
+Git hosting APIs don't have that info. Only WordPress.org tracks "Tested up to" versions. If a Git Updater plugin is also on .org, you'll get it from there. Otherwise, you'll just see the last updated date.
 
 ### Can I customize the warnings or thresholds?
 
@@ -100,6 +100,12 @@ Nope.
 Only if they use Git Updater headers pointing to a public repository. Private repos or plugins with no Git Updater headers won't show any info.
 
 ## Changelog
+
+### 3.1.0
+
+* Plugins with a Git Updater header that are also listed on WordPress.org now show their .org data, including "Tested up to". Previously they always used the git host.
+* A .org listing is only used when its homepage points at the same repository or its name matches the plugin's, so slug collisions with unrelated .org plugins are still ignored.
+* Results cached by earlier versions are refreshed after updating.
 
 ### 3.0.0
 

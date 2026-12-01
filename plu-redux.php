@@ -16,7 +16,7 @@
  *
  * @wordpress-plugin
  * Plugin Name:       PLU Redux
- * Version:           3.0.1
+ * Version:           3.1.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Jason Cosper
@@ -44,17 +44,26 @@ if ( ! defined( 'WPINC' ) ) {
  * @return array|false Array with 'last_updated' (and optionally 'tested', 'source') keys, empty array if unknown, or false on error.
  */
 function plu_redux_get_cached_plugin_info( $slug, $plugin_file = '' ) {
-	$slug_hash   = md5( $slug );
-	$plugin_info = get_transient( "plu_redux_{$slug_hash}" );
+	// The "v2" prefix discards entries cached before WordPress.org was checked for Git Updater plugins.
+	$transient   = 'plu_redux_v2_' . md5( $slug );
+	$plugin_info = get_transient( $transient );
 
 	// Check if we have the new format (array) or old format (string).
 	if ( false === $plugin_info || ! is_array( $plugin_info ) ) {
 
-		// Check for Git Updater headers first. Plugins that declare a Git
-		// hosting URI are not in the .org repo, so skip the .org API call.
 		if ( ! empty( $plugin_file ) ) {
 			$git = plu_redux_detect_git_updater( $plugin_file );
 			if ( $git ) {
+				// Plugins can live in both the .org directory and a Git host. Prefer
+				// .org when its listing is verifiably this plugin, since only .org
+				// knows "Tested up to". The check avoids slug collisions with
+				// unrelated .org plugins.
+				$org_info = plu_redux_get_plugin_info( $slug, $git );
+				if ( is_array( $org_info ) && ! empty( $org_info['last_updated'] ) ) {
+					set_transient( $transient, $org_info, DAY_IN_SECONDS );
+					return $org_info;
+				}
+
 				$host     = isset( $git['host'] ) ? $git['host'] : '';
 				$branch   = isset( $git['branch'] ) ? $git['branch'] : '';
 				$git_info = plu_redux_get_git_last_updated( $git['platform'], $git['slug'], $host, $branch );
@@ -65,13 +74,13 @@ function plu_redux_get_cached_plugin_info( $slug, $plugin_file = '' ) {
 				}
 				// Add +/- 1 hour jitter to spread out API requests for Git Updater plugins.
 				$jitter = wp_rand( -HOUR_IN_SECONDS, HOUR_IN_SECONDS );
-				set_transient( "plu_redux_{$slug_hash}", $plugin_info, DAY_IN_SECONDS + $jitter );
+				set_transient( $transient, $plugin_info, DAY_IN_SECONDS + $jitter );
 				return $plugin_info;
 			}
 		}
 
 		$plugin_info = plu_redux_get_plugin_info( $slug );
-		set_transient( "plu_redux_{$slug_hash}", $plugin_info, DAY_IN_SECONDS );
+		set_transient( $transient, $plugin_info, DAY_IN_SECONDS );
 	}
 
 	return $plugin_info;
@@ -132,9 +141,12 @@ function plu_redux_is_tested_outdated( $tested ) {
  * Retrieve plugin info from the WordPress API.
  *
  * @param string $slug The plugin slug.
- * @return array|false Array with 'last_updated' and 'tested' keys, empty array if not in repo, or false on error.
+ * @param array  $git  Optional. Git Updater details from plu_redux_detect_git_updater(). When given,
+ *                     the .org listing is only used if it is verifiably the same plugin.
+ * @return array|false Array with 'last_updated' and 'tested' keys, empty array if not in repo
+ *                     (or not a match), or false on error.
  */
-function plu_redux_get_plugin_info( $slug ) {
+function plu_redux_get_plugin_info( $slug, $git = array() ) {
 	$request = wp_remote_get(
 		add_query_arg(
 			array(
@@ -163,10 +175,42 @@ function plu_redux_get_plugin_info( $slug ) {
 		return array();
 	}
 
+	if ( ! empty( $git ) && ! plu_redux_org_listing_matches( $response, $git ) ) {
+		return array();
+	}
+
 	return array(
 		'last_updated' => isset( $response->last_updated ) ? sanitize_text_field( $response->last_updated ) : '',
 		'tested'       => isset( $response->tested ) ? sanitize_text_field( $response->tested ) : '',
 	);
+}
+
+/**
+ * Check whether a WordPress.org listing belongs to a Git Updater plugin.
+ *
+ * A match requires the listing's homepage to point at the same repository,
+ * or the listing's name to equal the plugin's own name.
+ *
+ * @param object $response Decoded plugin_information response from the .org API.
+ * @param array  $git      Git Updater details from plu_redux_detect_git_updater().
+ * @return bool True if the listing is the same plugin.
+ */
+function plu_redux_org_listing_matches( $response, $git ) {
+	if ( ! empty( $response->homepage ) && ! empty( $git['slug'] ) && 'gist' !== $git['platform'] ) {
+		$homepage = untrailingslashit( preg_replace( '/\.git$/', '', (string) $response->homepage ) ) . '/';
+		if ( false !== stripos( $homepage, '/' . $git['slug'] . '/' ) ) {
+			return true;
+		}
+	}
+
+	if ( ! empty( $response->name ) && ! empty( $git['name'] ) ) {
+		$org_name = html_entity_decode( (string) $response->name, ENT_QUOTES, 'UTF-8' );
+		if ( 0 === strcasecmp( trim( $org_name ), trim( $git['name'] ) ) ) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /**
@@ -222,7 +266,7 @@ function plu_redux_parse_git_slug( $raw ) {
  * Detect a Git Updater header in a plugin file and return its platform and identifier.
  *
  * @param string $plugin_file Path to the plugin file relative to the plugins directory.
- * @return array|false Array with 'platform', 'slug', and optionally 'host'/'branch' keys, or false if not a Git Updater plugin.
+ * @return array|false Array with 'platform', 'slug', 'name', and optionally 'host'/'branch' keys, or false if not a Git Updater plugin.
  */
 function plu_redux_detect_git_updater( $plugin_file ) {
 	$full_path = WP_PLUGIN_DIR . '/' . $plugin_file;
@@ -236,6 +280,12 @@ function plu_redux_detect_git_updater( $plugin_file ) {
 
 	if ( false === $file_contents ) {
 		return false;
+	}
+
+	// Plugin name, used to confirm a WordPress.org listing is this plugin.
+	$plugin_name = '';
+	if ( preg_match( '/\*\s*Plugin Name:\s*(.+)/i', $file_contents, $name_matches ) ) {
+		$plugin_name = trim( $name_matches[1] );
 	}
 
 	// Check for Primary Branch header.
@@ -255,6 +305,7 @@ function plu_redux_detect_git_updater( $plugin_file ) {
 					return array(
 						'platform' => 'gist',
 						'slug'     => $gist_id,
+						'name'     => $plugin_name,
 					);
 				}
 				continue;
@@ -269,6 +320,7 @@ function plu_redux_detect_git_updater( $plugin_file ) {
 						'slug'     => $gitea_info['slug'],
 						'host'     => $gitea_info['host'],
 						'branch'   => $primary_branch,
+						'name'     => $plugin_name,
 					);
 				}
 				continue;
@@ -281,6 +333,7 @@ function plu_redux_detect_git_updater( $plugin_file ) {
 					'platform' => $platform,
 					'slug'     => $slug,
 					'branch'   => $primary_branch,
+					'name'     => $plugin_name,
 				);
 			}
 		}
